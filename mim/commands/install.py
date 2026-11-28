@@ -3,6 +3,7 @@ import importlib
 import os
 import tarfile
 import tempfile
+import threading
 import typing
 from contextlib import contextmanager
 from typing import Any, Callable, Generator, List, Optional, Tuple
@@ -178,6 +179,9 @@ def get_mmcv_full_find_link(mmcv_base_url: str) -> str:
     return find_link
 
 
+_mminstall_state = threading.local()
+
+
 @contextmanager
 def patch_pkg_resources_distribution(
         index_url: Optional[str] = None) -> Generator:
@@ -199,6 +203,8 @@ def patch_pkg_resources_distribution(
 
     def patched_requires(self, extras=()):
         deps = origin_requires(self, extras)
+        if getattr(_mminstall_state, 'fetching', False):
+            return deps
         if self.project_name not in PKG2PROJECT or self.project_name == 'mmcv-full':  # noqa: E501
             return deps
 
@@ -246,6 +252,8 @@ def patch_importlib_distribution(index_url: Optional[str] = None) -> Generator:
 
     def patched_iter_dependencies(self, extras=()):
         deps = list(origin_iter_dependencies(self, extras))
+        if getattr(_mminstall_state, 'fetching', False):
+            return deps
         if self.canonical_name not in PKG2PROJECT or self.canonical_name == 'mmcv-full':  # noqa: E501
             return deps
 
@@ -344,25 +352,33 @@ def get_mminstall_from_pypi(mmpkg: str,
         str: The text content read from `mminstall.txt`, returns an empty
         string if anything goes wrong.
     """
-    with tempfile.TemporaryDirectory() as temp_dir:
-        download_args = [
-            mmpkg, '-d', temp_dir, '--no-deps', '--no-binary', ':all:'
-        ]
-        if index_url is not None:
-            download_args += ['-i', index_url]
-        status_code = create_command('download').main(download_args)
-        if status_code != 0:
-            echo_warning(f'pip download failed with args: {download_args}')
-            exit(status_code)
-        mmpkg_tar_fpath = os.path.join(temp_dir, os.listdir(temp_dir)[0])
-        with tarfile.open(mmpkg_tar_fpath) as tarf:
-            mmdeps_fpath = tarf.members[0].name + '/requirements/mminstall.txt'
-            mmdeps_member = tarf._getmember(name=mmdeps_fpath)
-            if mmdeps_member is None:
-                echo_warning(f'{mmdeps_fpath} not found in {mmpkg_tar_fpath}')
-                return ''
-            tarf.fileobj.seek(mmdeps_member.offset_data)
-            mmdeps_content = tarf.fileobj.read(mmdeps_member.size).decode()
+    prev_fetching = getattr(_mminstall_state, 'fetching', False)
+    _mminstall_state.fetching = True
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            download_args = [
+                mmpkg, '-d', temp_dir, '--no-deps', '--no-binary', ':all:'
+            ]
+            if index_url is not None:
+                download_args += ['-i', index_url]
+            status_code = create_command('download').main(download_args)
+            if status_code != 0:
+                echo_warning(
+                    f'pip download failed with args: {download_args}')
+                exit(status_code)
+            mmpkg_tar_fpath = os.path.join(temp_dir, os.listdir(temp_dir)[0])
+            with tarfile.open(mmpkg_tar_fpath) as tarf:
+                mmdeps_fpath = (
+                    tarf.members[0].name + '/requirements/mminstall.txt')
+                mmdeps_member = tarf._getmember(name=mmdeps_fpath)
+                if mmdeps_member is None:
+                    echo_warning(
+                        f'{mmdeps_fpath} not found in {mmpkg_tar_fpath}')
+                    return ''
+                tarf.fileobj.seek(mmdeps_member.offset_data)
+                mmdeps_content = tarf.fileobj.read(mmdeps_member.size).decode()
+    finally:
+        _mminstall_state.fetching = prev_fetching
     return mmdeps_content
 
 
