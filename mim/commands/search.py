@@ -193,6 +193,8 @@ def get_model_info(package: str,
     dataframe = filter_by_training_datasets(dataframe, training_datasets)
     dataframe = sort_by(dataframe, sorted_fields, ascending)
     dataframe = select_by(dataframe, shown_fields, unshown_fields)
+    if not dataframe.empty and not shown_fields:
+        dataframe = dataframe.dropna(axis=1, how='all')
 
     if to_dict:
         return dataframe.to_dict('index')
