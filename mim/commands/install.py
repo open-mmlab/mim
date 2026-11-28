@@ -272,8 +272,56 @@ def patch_importlib_distribution(index_url: Optional[str] = None) -> Generator:
         Distribution.iter_dependencies = origin_iter_dependencies  # type: ignore  # noqa: E501
 
 
+def _is_mim_extra_leaf(node: Any) -> bool:
+    if not isinstance(node, tuple) or len(node) != 3:
+        return False
+    lhs, op, rhs = node
+    return (str(op) == '==' and ((str(lhs) == 'extra' and str(rhs) == 'mim')
+                                 or (str(rhs) == 'extra'
+                                     and str(lhs) == 'mim')))
+
+
+def _strip_mim_extra_markers(markers: list) -> Optional[list]:
+    """Remove ``extra == 'mim'`` leaves from a Marker AST."""
+    or_groups: List[list] = [[]]
+    for item in markers:
+        if item == 'or':
+            or_groups.append([])
+        else:
+            or_groups[-1].append(item)
+
+    kept_or_groups: List[list] = []
+    for group in or_groups:
+        kept_terms: List[Any] = []
+        for item in group:
+            if item == 'and':
+                continue
+            if isinstance(item, list):
+                simplified = _strip_mim_extra_markers(item)
+                if simplified is None:
+                    continue
+                kept_terms.append(simplified)
+            elif not _is_mim_extra_leaf(item):
+                kept_terms.append(item)
+        if not kept_terms:
+            return None
+        and_chain: List[Any] = []
+        for idx, term in enumerate(kept_terms):
+            if idx > 0:
+                and_chain.append('and')
+            and_chain.append(term)
+        kept_or_groups.append(and_chain)
+
+    result: List[Any] = []
+    for idx, group in enumerate(kept_or_groups):
+        if idx > 0:
+            result.append('or')
+        result.extend(group)
+    return result
+
+
 def filter_invalid_marker(extra_requires: List) -> None:
-    """Filter out invalid marker in requirements parsed from METADATA.
+    """Filter out invalid markers and strip ``extra == 'mim'`` conditions.
 
     More detail can be found at: https://github.com/pypa/pip/issues/11191
 
@@ -285,8 +333,18 @@ def filter_invalid_marker(extra_requires: List) -> None:
         if req.marker is None:
             continue
         try:
-            req.marker.evaluate()
+            req.marker.evaluate({'extra': 'mim'})
         except:  # noqa: E722
+            req.marker = None
+            continue
+        markers = getattr(req.marker, '_markers', None)
+        if markers is not None:
+            stripped = _strip_mim_extra_markers(markers)
+            if stripped is None:
+                req.marker = None
+            else:
+                req.marker._markers = stripped
+        elif 'extra' in str(req.marker):
             req.marker = None
 
 
