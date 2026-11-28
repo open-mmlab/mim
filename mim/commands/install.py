@@ -311,8 +311,7 @@ def get_mmdeps_from_mmpkg(mmpkg_name: str,
     """
     mmpkg = f'{mmpkg_name}=={mmpkg_version}'
     cache_mminstall_dir = os.path.join(DEFAULT_CACHE_DIR, 'mminstall')
-    if not os.path.exists(cache_mminstall_dir):
-        os.mkdir(cache_mminstall_dir)
+    os.makedirs(cache_mminstall_dir, exist_ok=True)
     cache_mminstall_fpath = os.path.join(cache_mminstall_dir, f'{mmpkg}.txt')
     if os.path.exists(cache_mminstall_fpath):
         # use cached `mminstall.txt`
@@ -324,8 +323,9 @@ def get_mmdeps_from_mmpkg(mmpkg_name: str,
     else:
         # fetch `mminstall.txt` content from pypi
         mminstall_content = get_mminstall_from_pypi(mmpkg, index_url=index_url)
-        with open(cache_mminstall_fpath, 'w') as f:
-            f.write(mminstall_content)
+        if mminstall_content:
+            with open(cache_mminstall_fpath, 'w') as f:
+                f.write(mminstall_content)
     return mminstall_content
 
 
@@ -350,19 +350,35 @@ def get_mminstall_from_pypi(mmpkg: str,
         ]
         if index_url is not None:
             download_args += ['-i', index_url]
-        status_code = create_command('download').main(download_args)
+        try:
+            status_code = create_command('download').main(download_args)
+        except Exception as err:
+            echo_warning(
+                f'pip download failed with args: {download_args}: {err}')
+            return ''
         if status_code != 0:
             echo_warning(f'pip download failed with args: {download_args}')
-            exit(status_code)
-        mmpkg_tar_fpath = os.path.join(temp_dir, os.listdir(temp_dir)[0])
-        with tarfile.open(mmpkg_tar_fpath) as tarf:
-            mmdeps_fpath = tarf.members[0].name + '/requirements/mminstall.txt'
-            mmdeps_member = tarf._getmember(name=mmdeps_fpath)
-            if mmdeps_member is None:
-                echo_warning(f'{mmdeps_fpath} not found in {mmpkg_tar_fpath}')
-                return ''
-            tarf.fileobj.seek(mmdeps_member.offset_data)
-            mmdeps_content = tarf.fileobj.read(mmdeps_member.size).decode()
+            return ''
+        downloaded_files = os.listdir(temp_dir)
+        if not downloaded_files:
+            echo_warning(f'no package downloaded for args: {download_args}')
+            return ''
+        mmpkg_tar_fpath = os.path.join(temp_dir, downloaded_files[0])
+        try:
+            with tarfile.open(mmpkg_tar_fpath) as tarf:
+                mmdeps_fpath = (
+                    tarf.members[0].name + '/requirements/mminstall.txt')
+                mmdeps_member = tarf._getmember(name=mmdeps_fpath)
+                if mmdeps_member is None:
+                    echo_warning(
+                        f'{mmdeps_fpath} not found in {mmpkg_tar_fpath}')
+                    return ''
+                tarf.fileobj.seek(mmdeps_member.offset_data)
+                mmdeps_content = tarf.fileobj.read(mmdeps_member.size).decode()
+        except (tarfile.TarError, OSError) as err:
+            echo_warning(
+                f'failed to read mminstall.txt from {mmpkg_tar_fpath}: {err}')
+            return ''
     return mmdeps_content
 
 
