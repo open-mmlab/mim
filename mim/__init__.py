@@ -10,7 +10,7 @@ try:
     import setuptools  # noqa: F401
     import warnings
     warnings.filterwarnings('ignore', 'Setuptools is replacing distutils')
-except ImportError:
+except (ImportError, AttributeError):
     pass
 
 from .commands import (

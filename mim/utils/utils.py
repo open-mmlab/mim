@@ -4,21 +4,35 @@ import hashlib
 import importlib
 import os
 import os.path as osp
-import pkg_resources
 import re
 import subprocess
 import tarfile
 import typing
 from collections import defaultdict
 from email.parser import FeedParser
-from pkg_resources import get_distribution, parse_version
 from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import click
 import requests
-from pip._vendor.packaging import version
 from requests.exceptions import InvalidURL, RequestException, Timeout
 from requests.models import Response
+
+try:
+    from pip._vendor.packaging import version
+except ImportError:
+    from packaging import version  # type: ignore
+
+try:
+    import pkg_resources
+    from pkg_resources import get_distribution, parse_version
+except (ImportError, AttributeError):
+    pkg_resources = None  # type: ignore
+    parse_version = version.parse  # type: ignore
+
+try:
+    import importlib.metadata as importlib_metadata
+except ImportError:  # pragma: no cover
+    import importlib_metadata  # type: ignore
 
 from .default import PKG2PROJECT
 from .progress_bars import rich_progress_bar
@@ -63,13 +77,21 @@ def is_installed(package: str) -> bool:
     Args:
         package (str): Name of package to be checked.
     """
-    # refresh the pkg_resources
-    # more datails at https://github.com/pypa/setuptools/issues/373
-    importlib.reload(pkg_resources)
+    if pkg_resources is not None:
+        # refresh the pkg_resources
+        # more datails at https://github.com/pypa/setuptools/issues/373
+        importlib.reload(pkg_resources)
+        try:
+            get_distribution(package)
+            return True
+        except pkg_resources.DistributionNotFound:
+            return False
+
+    importlib.invalidate_caches()
     try:
-        get_distribution(package)
+        importlib_metadata.distribution(package)
         return True
-    except pkg_resources.DistributionNotFound:
+    except importlib_metadata.PackageNotFoundError:
         return False
 
 
@@ -98,12 +120,22 @@ def parse_home_page(package: str) -> Optional[str]:
         package (str): Package to parse home page.
     """
     home_page = None
-    pkg = get_distribution(package)
-    if pkg.has_metadata('METADATA'):
-        metadata = pkg.get_metadata('METADATA')
-        feed_parser = FeedParser()
-        feed_parser.feed(metadata)
-        home_page = feed_parser.close().get('home-page')
+    if pkg_resources is not None:
+        pkg = get_distribution(package)
+        if pkg.has_metadata('METADATA'):
+            metadata = pkg.get_metadata('METADATA')
+            feed_parser = FeedParser()
+            feed_parser.feed(metadata)
+            home_page = feed_parser.close().get('home-page')
+    else:
+        dist = importlib_metadata.distribution(package)
+        metadata = dist.read_text('METADATA')
+        if metadata is not None:
+            feed_parser = FeedParser()
+            feed_parser.feed(metadata)
+            home_page = feed_parser.close().get('home-page')
+        else:
+            home_page = dist.metadata.get('home-page')
     return home_page
 
 
@@ -249,7 +281,9 @@ def get_installed_version(package: str) -> str:
     Args:
         package (str): Name of package.
     """
-    return get_distribution(package).version
+    if pkg_resources is not None:
+        return get_distribution(package).version
+    return importlib_metadata.distribution(package).version
 
 
 def get_package_info_from_pypi(package: str, timeout: int = 15) -> dict:
@@ -304,13 +338,18 @@ def package2module(package: str):
     Args:
         package (str): Package to infer module name.
     """
-    pkg = get_distribution(package)
-    if pkg.has_metadata('top_level.txt'):
-        module_name = pkg.get_metadata('top_level.txt').split('\n')[0]
-        return module_name
+    if pkg_resources is not None:
+        pkg = get_distribution(package)
+        if pkg.has_metadata('top_level.txt'):
+            module_name = pkg.get_metadata('top_level.txt').split('\n')[0]
+            return module_name
     else:
-        raise ValueError(
-            highlighted_error(f'can not infer the module name of {package}'))
+        dist = importlib_metadata.distribution(package)
+        top_level = dist.read_text('top_level.txt')
+        if top_level is not None:
+            return top_level.splitlines()[0].strip()
+    raise ValueError(
+        highlighted_error(f'can not infer the module name of {package}'))
 
 
 @ensure_installation
@@ -328,12 +367,16 @@ def get_installed_path(package: str) -> str:
     # inferred. For example, mmcv-full is the package name, but mmcv is module
     # name. If we want to get the installed path of mmcv-full, we should concat
     # the pkg.location and module name
-    pkg = get_distribution(package)
-    possible_path = osp.join(pkg.location, package)
+    if pkg_resources is not None:
+        location = get_distribution(package).location
+    else:
+        dist = importlib_metadata.distribution(package)
+        location = str(dist.locate_file(''))
+    possible_path = osp.join(location, package)
     if osp.exists(possible_path):
         return possible_path
     else:
-        return osp.join(pkg.location, package2module(package))
+        return osp.join(location, package2module(package))
 
 
 def is_npu_available() -> bool:
