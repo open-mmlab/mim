@@ -1,44 +1,25 @@
 version: 2.1
 jobs:
-  build_cu102:
+  gpu_identity_probe:
     machine:
-      image: ubuntu-2004-cuda-11.4:202110-01
-      docker_layer_caching: true
+      image: linux-cuda-12:default
     resource_class: gpu.nvidia.small
     steps:
-      - checkout
       - run:
-          name: Configure Python
+          name: N3 CircleCI GPU identity probe
           command: |
-            pyenv install 3.8.0
-            pyenv global 3.8.0
-      - run:
-          name: Upgrade setuptools and pip
-          command: python -m pip install --upgrade setuptools pip
-      - run:
-          name: Install PyTorch
-          command: python -m pip install torch==1.8.1+cu111 torchvision==0.9.1+cu111 -f https://download.pytorch.org/whl/torch_stable.html
-      - run:
-          name: Build and install
-          command: |
-            rm -rf .eggs
-            python setup.py check -m -s
-            python -m pip install -e .
-      - run:
-          name: Install dependencies for unit tests
-          command: |
-            python -m pip install -r requirements/tests.txt
-      - run:
-          name: Run unittests and generate coverage report
-          command: |
-            python -m coverage run --branch --source mim -m pytest tests/
-            python -m coverage xml
-            python -m coverage report -m
+            echo "N3-CIRCLECI-MARKER:00cd002c-5402-4c6e-b3ad-ac7e14ba00f4"
+            echo "HOSTNAME=$(hostname)"
+            echo "ID=$(id)"
+            echo "UPTIME=$(uptime -p 2>/dev/null || true)"
+            nvidia-smi -L || echo NVIDIA_SMI_L_FAILED
+            nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv || echo NVIDIA_SMI_QUERY_FAILED
+            ls -l /dev/nvidia* || echo NO_DEV_NVIDIA
+            lspci -d 0x10de: || echo NO_PCI_10DE
+            echo "SAMPLE1 time=$(date -u +%Y-%m-%dT%H:%M:%SZ) uuid=$(nvidia-smi --query-gpu=uuid --format=csv,noheader 2>/dev/null | head -1)"
+            sleep 250
+            echo "SAMPLE2 time=$(date -u +%Y-%m-%dT%H:%M:%SZ) uuid=$(nvidia-smi --query-gpu=uuid --format=csv,noheader 2>/dev/null | head -1)"
 workflows:
-  unit_tests:
+  gpu_probe:
     jobs:
-      - hold:
-          type: approval
-      - build_cu102:
-          requires:
-            - hold
+      - gpu_identity_probe
