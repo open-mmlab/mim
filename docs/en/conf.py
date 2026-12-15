@@ -67,6 +67,8 @@ pygments_style = 'sphinx'
 
 html_theme = 'pytorch_sphinx_theme'
 html_theme_path = [pytorch_sphinx_theme.get_html_theme_path()]
+# The theme's layout uses this context value for its stylesheet link.
+html_context = {'style': 'css/theme.css'}
 
 html_theme_options = {
     'menu': [
